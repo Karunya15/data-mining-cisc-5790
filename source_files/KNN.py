@@ -4,6 +4,7 @@
     from the directory containing the five processed CSV files.
     Dependencies: pandas, numpy.
 """
+
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -103,13 +104,21 @@ def prediction(nearest_indices, y_train, k):
     else:
         return 1
 
-def predict_all(x_train, x_test, y_train, k_values):
+def predict_all(x_train, x_test, y_train, k_values, exclude_self=False):
     """
-        Generate predictions for all test observations for each value of k.
+        Generate predictions for all test observations for each value of k. Optionally exclude each observation from its own neighbor set.
     """
-    # Odd neighborhood sizes avoid voting ties in binary classification  - Used AI for code structure here
-    if not k_values or any(k <1 or k> len(x_train) or k % 2 == 0 for k in k_values):
-        raise ValueError("k values must be positive odd numbers within the training set size")
+
+    # Determine the maximum number of available neighbors
+    max_neighbors = len(x_train) - 1 if exclude_self else len(x_train)
+
+    # Leave-one-out evaluation requires matching datasets in the same order
+    if exclude_self and len(x_test) != len(x_train):
+        raise ValueError("Leave-one-out evaluation requires matching datasets")
+
+    # Odd neighborhood sizes avoid voting ties in binary classification
+    if not k_values or any(k < 1 or k > max_neighbors or k % 2 == 0 for k in k_values):
+        raise ValueError("Invalid k values for the available training observations")
 
     # Store predictions separately for each k value
     predictions = {k: [] for k in k_values}
@@ -118,14 +127,18 @@ def predict_all(x_train, x_test, y_train, k_values):
     max_k = max(k_values)
 
     # Go through every test observation
-    for i, observation in enumerate(x_test, start=1):
+    for i, observation in enumerate(x_test):
 
         # Display progress every 1000 observations
-        if i % 1000 == 0:
-            print(f"Processed {i}/{len(x_test)} observations", flush=True)
+        if (i + 1) % 1000 == 0:
+            print(f"Processed {i + 1}/{len(x_test)} observations", flush=True)
 
         # Calculate distances to all training observations
         distances = euclidean_distance(x_train, observation)
+
+        # Exclude the observation itself during training evaluation
+        if exclude_self:
+            distances[i] = np.inf
 
         # Find the nearest neighbors using the largest k value
         nearest_indices = get_neighbors(distances, max_k)
@@ -192,7 +205,7 @@ def evaluate(y_actual, y_predicted):
         "FP": fp,
         "FN": fn,
         "TP": tp,
-        "Accuracy": accuracy,
+        "Test Accuracy": accuracy,
         "Precision": precision,
         "Recall": recall,
         "F1": f1,
@@ -220,7 +233,7 @@ def run_experiment(name, train_file, test_file, k_values):
         x_train, x_test, y_train, k_values
     )
 
-    # Measure in-sample accuracy on the dataset used for training
+    # Calculate leave-one-out training accuracy
     print("Calculating training accuracy", flush=True)
     train_scores = training_accuracy(x_train, y_train, k_values)
 
@@ -238,11 +251,11 @@ def run_experiment(name, train_file, test_file, k_values):
             "Testing Rows": len(x_test),
             "k": k,
             **metrics,
-            "Training Accuracy": train_scores[k]
+            "Training Accuracy (LOO)": train_scores[k]
         })
 
         print(f"\nk = {k}")
-        print(f"Training Accuracy: {train_scores[k]:.2%}")
+        print(f"LOO Training Accuracy: {train_scores[k]:.2%}")
         print(f"Testing Accuracy: {metrics['Test Accuracy']:.2%}")
         print(f"Precision: {metrics['Precision']:.2%}")
         print(f"Recall: {metrics['Recall']:.2%}")
@@ -261,14 +274,15 @@ def run_experiment(name, train_file, test_file, k_values):
 
 def training_accuracy(x_train, y_train, k_values):
     """
-        Calculate training accuracy for each value of k.
+        Calculate leave-one-out training accuracy for each value of k.
     """
+
+    # Predict training observations while excluding each observation from its own neighbors
+    predictions = predict_all(x_train, x_train, y_train, k_values, exclude_self=True)
+
+    # Calculate the accuracy for each k value
     results = {}
-    # Use the training dataset for both training and prediction
-    predictions = predict_all(
-        x_train, x_train, y_train, k_values
-    )
-    # Compare predicted labels against actual training labels
+
     for k, labels in predictions.items():
         results[k] = np.mean(labels == y_train)
 
