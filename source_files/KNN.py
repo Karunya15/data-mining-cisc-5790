@@ -1,7 +1,10 @@
-#KNN
-
-#Libraries: Pandas, numpy
-
+"""
+    Compare KNN on clean, scaled, and SMOTENC-balanced bank marketing data.
+    Run dataset_cleaning.py and dataset_resampling.py first, then run this script
+    from the directory containing the five processed CSV files.
+    Dependencies: pandas, numpy.
+"""
+from pathlib import Path
 import pandas as pd
 import numpy as np
 
@@ -16,6 +19,12 @@ def load_data(train, test, target="y"):
     # Select all columns except the target column as features
     features = train_data.drop(columns=[target]).columns.tolist()
 
+    # Check that the same features and binary target are available in both sets
+    if set(features) != set(test_data.drop(columns=[target]).columns):
+        raise ValueError("Training and testing feature columns must match")
+    if not train_data[target].isin([0, 1]).all() or not test_data[target].isin([0, 1]).all():
+        raise ValueError("Labels must be either 0 or 1")
+
     # Convert feature columns to numpy arrays for distance calculations
     x_train = train_data[features].to_numpy(dtype=float)
     x_test = test_data[features].to_numpy(dtype=float)
@@ -23,6 +32,12 @@ def load_data(train, test, target="y"):
     # Convert target columns to numpy arrays
     y_train = train_data[target].to_numpy(dtype=int)
     y_test = test_data[target].to_numpy(dtype=int)
+
+    # Check for possible errors
+    if len(x_train) == 0 or len(x_test) == 0:
+        raise ValueError("Training and testing datasets must not be empty")
+    if not np.isfinite(x_train).all() or not np.isfinite(x_test).all():
+        raise ValueError("Features must contain only finite numeric values")
 
     return x_train, x_test, y_train, y_test
 
@@ -55,9 +70,7 @@ def get_neighbors(distances, max_k):
     # Select enough tied observations to reach max_k
     remaining = max_k - len(closer)
 
-    nearest_indices = np.concatenate(
-        [closer, tied[:remaining]]
-    )
+    nearest_indices = np.concatenate([closer, tied[:remaining]])
 
     # Sort only the selected neighbors by distance
     order = np.argsort(distances[nearest_indices], kind="stable")
@@ -94,6 +107,10 @@ def predict_all(x_train, x_test, y_train, k_values):
     """
         Generate predictions for all test observations for each value of k.
     """
+    # Odd neighborhood sizes avoid voting ties in binary classification  - Used AI for code structure here
+    if not k_values or any(k <1 or k> len(x_train) or k % 2 == 0 for k in k_values):
+        raise ValueError("k values must be positive odd numbers within the training set size")
+
     # Store predictions separately for each k value
     predictions = {k: [] for k in k_values}
 
@@ -105,8 +122,7 @@ def predict_all(x_train, x_test, y_train, k_values):
 
         # Display progress every 1000 observations
         if i % 1000 == 0:
-            print(f"Processed {i}/{len(x_test)} observations",
-                flush=True)
+            print(f"Processed {i}/{len(x_test)} observations", flush=True)
 
         # Calculate distances to all training observations
         distances = euclidean_distance(x_train, observation)
@@ -159,7 +175,7 @@ def evaluate(y_actual, y_predicted):
     # Calculate overall classification accuracy
     accuracy = (tp + tn) / len(y_actual)
 
-    # Calculate precision and recall, avoiding division by zero
+    # Calculate precision and recall, avoiding division by zero - AI used to structure formulas
     precision = tp / (tp + fp) if tp + fp > 0 else 0
     recall = tp / (tp + fn) if tp + fn > 0 else 0
 
@@ -199,9 +215,14 @@ def run_experiment(name, train_file, test_file, k_values):
     print(f"Testing observations: {len(x_test)}")
 
     # Generate predictions for the entire test dataset
+    print("Calculating testing metrics", flush=True)
     predictions = predict_all(
         x_train, x_test, y_train, k_values
     )
+
+    # Measure in-sample accuracy on the dataset used for training
+    print("Calculating training accuracy", flush=True)
+    train_scores = training_accuracy(x_train, y_train, k_values)
 
     results = []
 
@@ -216,11 +237,13 @@ def run_experiment(name, train_file, test_file, k_values):
             "Training Rows": len(x_train),
             "Testing Rows": len(x_test),
             "k": k,
-            **metrics
+            **metrics,
+            "Training Accuracy": train_scores[k]
         })
 
         print(f"\nk = {k}")
-        print(f"Accuracy: {metrics['Accuracy']:.2%}")
+        print(f"Training Accuracy: {train_scores[k]:.2%}")
+        print(f"Testing Accuracy: {metrics['Test Accuracy']:.2%}")
         print(f"Precision: {metrics['Precision']:.2%}")
         print(f"Recall: {metrics['Recall']:.2%}")
         print(f"F1-Score: {metrics['F1']:.4f}")
@@ -251,27 +274,7 @@ def training_accuracy(x_train, y_train, k_values):
 
     return results
 
-def training_accuracy(x_train, y_train, k_values):
-    """
-        Calculate training accuracy for each value of k.
-    """
-
-    # Predict the labels of the training observations
-    predictions = predict_all(
-        x_train, x_train, y_train, k_values
-    )
-
-    # Calculate the accuracy for each k value
-    results = {}
-
-    for k, labels in predictions.items():
-        results[k] = np.mean(labels == y_train)
-
-    return results
-
-#Testing
-if __name__ == "__main__":
-
+def main():
     k_values = [1, 5, 11, 21, 41]
 
     experiments = [
@@ -292,47 +295,28 @@ if __name__ == "__main__":
         )
     ]
 
-    all_training_results = []
+    # Check that preprocessing outputs are available before running experiments
+    for _, train_file, test_file in experiments:
+        for filename in (train_file, test_file):
+            if not Path(filename).is_file():
+                raise FileNotFoundError(f"Missing {filename}. Run both preprocessing scripts first.")
 
+    all_results = []
+    checkpoint = Path("knn_partial_results.csv")
+    final_file = Path("knn_final_results.csv")
+
+    # Run training and testing evaluation for each configuration
     for name, train_file, test_file in experiments:
+        results = run_experiment(name, train_file, test_file, k_values)
+        all_results.extend(results)
 
-        print(f"\nCalculating training accuracy: {name}")
+        # Save completed experiments without overwriting previous final results
+        pd.DataFrame(all_results).to_csv(checkpoint, index=False)
 
-        x_train, x_test, y_train, y_test = load_data(
-            train_file, test_file
-        )
+    # Replace the final results only after all experiments complete
+    checkpoint.replace(final_file)
+    print(f"\nAll KNN results saved to {final_file}")
 
-        results = training_accuracy(
-            x_train, y_train, k_values
-        )
 
-        for k, score in results.items():
-
-            print(f"k = {k} | Training Accuracy: {score:.2%}")
-
-            all_training_results.append({
-                "Experiment": name,
-                "k": k,
-                "Training Accuracy": score
-            })
-
-        # Save completed training results after each experiment
-        pd.DataFrame(all_training_results).to_csv(
-            "knn_training_results.csv", index=False
-        )
-
-    # Load previously calculated testing results
-    test_results = pd.read_csv("knn_results.csv")
-
-    training_results = pd.DataFrame(all_training_results)
-
-    # Combine training and testing results
-    final_results = test_results.merge(
-        training_results,
-        on=["Experiment", "k"],
-        validate="one_to_one"
-    )
-
-    final_results.to_csv("knn_final_results.csv", index=False)
-
-    print("\nAll KNN results saved to knn_final_results.csv")
+if __name__ == "__main__":
+    main()
